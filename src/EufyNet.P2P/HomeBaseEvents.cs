@@ -70,6 +70,8 @@ public enum DetectionSource
     PushNotify,
     /// <summary>The light/IR switch message the station sends when a camera starts recording (<see cref="LocalMotionDetector"/>).</summary>
     LightSignal,
+    /// <summary>A recording found without a light signal before it (<see cref="LocalMotionDetector"/>; at night, by the poll).</summary>
+    Recording,
 }
 
 /// <summary>

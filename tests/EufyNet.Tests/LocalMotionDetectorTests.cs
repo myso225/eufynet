@@ -37,12 +37,17 @@ public class LocalMotionDetectorTests
         var crops = new ConcurrentDictionary<string, string>();
         await using var rig = await Rig.StartAsync(counts, crops);
 
+        await rig.LightSignalAsync(channel: 0);
+        Assert.IsType<DetectionEvent>(await rig.NextAsync());
         await rig.LightSignalAsync(channel: 1);
         Assert.IsType<DetectionEvent>(await rig.NextAsync());
-        // The clip saved next is Front Door's (an earlier motion), not Backyard's; the station's own entry is no camera.
-        crops[FrontDoor] = CropNow(0);
-        counts[FrontDoor] = 11;
-        counts[Station.StationSn] = 6;
+        // The clip saved next is Front Door's (the earlier motion), not Backyard's; the station's own entry is no camera.
+        lock (counts)
+        {
+            crops[FrontDoor] = CropNow(0);
+            counts[FrontDoor] = 11;
+            counts[Station.StationSn] = 6;
+        }
 
         var saved = Assert.IsType<RecordingSavedEvent>(await rig.NextAsync());
         Assert.Equal(FrontDoor, saved.DeviceSn);
@@ -50,6 +55,28 @@ public class LocalMotionDetectorTests
         Assert.Equal(11, saved.EventCount);
         Assert.NotNull(saved.CropTime);
         Assert.Equal(crops[FrontDoor], saved.CropPath);
+    }
+
+    [Fact]
+    public async Task Poll_finds_a_night_recording_without_light_signal_and_reports_its_motion()
+    {
+        // At night the IR is already on: no light/IR switch message, only the periodic read sees the clip.
+        var counts = new ConcurrentDictionary<string, int> { [FrontDoor] = 10, [Backyard] = 3 };
+        var crops = new ConcurrentDictionary<string, string>();
+        await using var rig = await Rig.StartAsync(counts, crops, pollInterval: TimeSpan.FromMilliseconds(100));
+
+        var taken = DateTimeOffset.Now.AddSeconds(-30);
+        lock (counts)
+        {
+            crops[Backyard] = $"/media/mmcblk0p1/video/{taken:yyyyMMddHHmmss}_c01.jpg";
+            counts[Backyard] = 4;
+        }
+
+        var motion = Assert.IsType<DetectionEvent>(await rig.NextAsync());
+        Assert.Equal((Backyard, 1, DetectionSource.Recording), (motion.DeviceSn, motion.Channel, motion.Source));
+        Assert.Equal(taken.ToString("HH:mm:ss"), motion.EventTime?.ToString("HH:mm:ss"));
+        var saved = Assert.IsType<RecordingSavedEvent>(await rig.NextAsync());
+        Assert.Equal((Backyard, 4, crops[Backyard]), (saved.DeviceSn, saved.EventCount, saved.CropPath));
     }
 
     [Fact]
@@ -81,6 +108,13 @@ public class LocalMotionDetectorTests
         counts[FrontDoor] = 11;
 
         Assert.Null(Assert.IsType<RecordingSavedEvent>(await rig.NextAsync()).CropPath);
+    }
+
+    /// <summary>The station's answer; a test that changes a crop and a count together does it under <c>lock (counts)</c>.</summary>
+    private static string Snapshot(ConcurrentDictionary<string, int> counts, ConcurrentDictionary<string, string>? crops)
+    {
+        lock (counts)
+            return LatestInfo(counts, crops);
     }
 
     private static string CropNow(int channel) => $"/media/mmcblk0p1/video/{DateTime.Now:yyyyMMddHHmmss}_c{channel:00}.jpg";
@@ -136,17 +170,22 @@ public class LocalMotionDetectorTests
 
         public ConcurrentQueue<StationEvent> Events { get; } = new();
 
-        public static async Task<Rig> StartAsync(ConcurrentDictionary<string, int> counts, ConcurrentDictionary<string, string>? crops = null)
+        public static async Task<Rig> StartAsync(ConcurrentDictionary<string, int> counts, ConcurrentDictionary<string, string>? crops = null,
+            TimeSpan? pollInterval = null)
         {
             var station = new CommandStation();
             station.Handler = (cmd, _) => cmd == CommandType.CmdSetPayload
-                ? [station.Result(cmd, 0), Control(station, CommandType.CmdDatabase, LatestInfo(counts, crops))]
+                ? [station.Result(cmd, 0), Control(station, CommandType.CmdDatabase, Snapshot(counts, crops))]
                 : [];
             var fake = new FakeStation(Did) { OnData = station.Handle };
             var session = fake.CreateSession();
             await session.ConnectAsync(Timeout());
             var client = new HomeBaseClient(session, Station, (_, _) => Task.FromResult<string?>(null));
-            var detector = new LocalMotionDetector(client, Cameras, new LocalMotionOptions { CheckInterval = TimeSpan.FromMilliseconds(50) });
+            var detector = new LocalMotionDetector(client, Cameras, new LocalMotionOptions
+            {
+                CheckInterval = TimeSpan.FromMilliseconds(50),
+                PollInterval = pollInterval ?? TimeSpan.FromMinutes(5),
+            });
             var rig = new Rig(fake, session, client, detector, station);
             await detector.StartAsync(Timeout());
             return rig;

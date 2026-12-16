@@ -40,7 +40,9 @@ siren, alarm, guard mode change …), and commands can be sent the same way. See
    does tell the bridge the moment a camera's PIR triggers, on that camera's channel. EufyNet reports that as **motion**
    right away. It then watches the HomeBase's recording counter per camera and reports **recording saved** when the
    clip is written. Motion is fast but includes walk-bys the camera did not find worth recording; a recording means the
-   camera's own check passed. Use whichever fits the automation.
+   camera's own check passed. Use whichever fits the automation. At night the camera's IR is already on and that PIR
+   signal does not come, so EufyNet also reads the counter every 5 minutes: a recording found that way is reported as
+   motion too, at the time of its picture (so at night motion shows up to 5 minutes late).
 4. **Pictures.** After a recording, EufyNet downloads the HomeBase's preview picture of it (when the station made one)
    and publishes it to Home Assistant.
 5. **MQTT.** Everything is published to your broker with Home Assistant discovery, and commands (guard mode, picture …)
@@ -217,6 +219,7 @@ Set these as environment variables in the compose file (`__` separates levels). 
 | `Eufy__BatteryInterval` | `01:00:00` | how often batteries are read |
 | `Eufy__DownloadPictures` | `true` | fetch preview pictures |
 | `Eufy__LocalMotion__MotionCooldown` | `00:00:30` | PIR triggers closer than this are one motion |
+| `Eufy__LocalMotion__PollInterval` | `00:05:00` | how often the recording counter is read without a PIR signal (night) |
 | `Mqtt__Host`, `Mqtt__Port` | –, `1883` | broker; without a host MQTT is off |
 | `Mqtt__Username`, `Mqtt__Password` | – | broker login |
 | `Mqtt__BaseTopic` | `eufynet` | topic prefix |

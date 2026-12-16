@@ -90,7 +90,9 @@ The two events mean different things. Motion is the raw PIR trigger: it is fast 
 
 No person/vehicle distinction yet: the record list query that would give it (`CMD_DATABASE_QUERY_LOCAL`) returns an empty list on this firmware, and `QUERY_BY_DATE` gets no answer.
 
-These timings are settings under `Eufy:LocalMotion` (`MotionCooldown`, `CheckInterval`, `RecordingTimeout`, `CropMaxAge`). `PollInterval` (e.g. `00:05:00`) also reads the counts without a motion, to catch a missed light message.
+3. **Night: recording without a light message.** The light/IR message is the camera switching its IR or light; at night the IR is already on, so it does not come (16 Dec: last motion at 14:20, last recording at 08:20, while the station had recorded clips within the last hour). Nothing then woke the count reads, so night clips were only seen at the next connect. `PollInterval` (default 5 min) now reads the counts without a motion too. A recording with no light message on its channel within `RecordingTimeout` before it (plus the poll interval when there is no crop) is also reported as a `DetectionEvent` with source `Recording`, at the crop picture's time.
+
+These timings are settings under `Eufy:LocalMotion` (`MotionCooldown`, `CheckInterval`, `RecordingTimeout`, `CropMaxAge`, `PollInterval`).
 
 `clips [camera]` prints the latest-info and record-list replies and writes them to `data/clips-latest.json` / `data/clips-local.json`.
 

@@ -22,8 +22,11 @@ public sealed class LocalMotionOptions
     /// <summary>A crop picture younger than this is reported with the recording.</summary>
     public TimeSpan CropMaxAge { get; set; } = TimeSpan.FromMinutes(5);
 
-    /// <summary>Also read the counts this often without a motion (still local), to catch missed signals. Null = off.</summary>
-    public TimeSpan? PollInterval { get; set; }
+    /// <summary>
+    /// Also read the counts this often without a motion (still local, read-only), to catch recordings without a light signal:
+    /// at night the IR is already on, so the switch message does not come. Null = off.
+    /// </summary>
+    public TimeSpan? PollInterval { get; set; } = TimeSpan.FromMinutes(5);
 }
 
 /// <summary>One camera's entry in CMD_DATABASE_QUERY_LATEST_INFO.</summary>
@@ -65,6 +68,8 @@ public sealed record LatestRecordInfo(string DeviceSn, int EventCount, string? C
 /// <item>the light/IR switch message on a camera's channel is the motion → <see cref="DetectionEvent"/> right away;</item>
 /// <item>the station's recording count for that camera (CMD_DATABASE_QUERY_LATEST_INFO, read-only) going up afterwards
 /// → <see cref="RecordingSavedEvent"/>. Saving lags the motion by seconds, so the two are not matched one to one.</item>
+/// <item>a recording with no light signal before it (at night, found by the poll) → also a <see cref="DetectionEvent"/>
+/// (<see cref="DetectionSource.Recording"/>), at the crop picture's time when there is one;</item>
 /// <item>a new crop picture path for a camera → on that <see cref="RecordingSavedEvent"/>, or <see cref="PictureSavedEvent"/>
 /// when the station writes it later (seen with the camera siren on); after a recording without one, it is awaited a while.</item>
 /// </list>
@@ -227,6 +232,16 @@ public sealed class LocalMotionDetector : IAsyncDisposable
             if (recorded)
             {
                 _awaiting.TryRemove(record.DeviceSn, out _);
+                // No light signal for this clip: report the motion now. With a picture its time is the trigger's; without one
+                // the clip was saved since the last read, so a light signal up to a poll interval earlier still counts.
+                var at = picture?.Time ?? now;
+                var allowance = _options.RecordingTimeout + (picture is null ? _options.PollInterval ?? TimeSpan.Zero : TimeSpan.Zero);
+                if (channel >= 0 && at - _lastMotion.GetValueOrDefault(channel) > allowance)
+                {
+                    _lastMotion[channel] = at;
+                    Event?.Invoke(new DetectionEvent(_client.StationSn, now, record.DeviceSn, channel, DetectionKind.Motion, -1, null,
+                        JsonSerializer.Serialize(new { record.DeviceSn, record.EventCount, record.CropPath }), DetectionSource.Recording, picture?.Time));
+                }
                 if (picture is null)
                     _awaitingPicture[record.DeviceSn] = now + _options.RecordingTimeout;
                 else
