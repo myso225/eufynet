@@ -27,6 +27,9 @@ public sealed class MqttTransport : IBridgeTransport, IAsyncDisposable
     private readonly ConcurrentDictionary<string, byte[]> _images = new();
     /// <summary>Station → the discovery published for it on this connection (camera list and select options).</summary>
     private readonly ConcurrentDictionary<string, string> _discovered = new();
+    /// <summary>State topic → the payload published on this connection. The driver sends a full snapshot on every change, so
+    /// most station and camera states in it are the same as before; those are not sent again.</summary>
+    private readonly ConcurrentDictionary<string, string> _publishedStates = new();
     private readonly SemaphoreSlim _connectLock = new(1, 1);
     private LoginState? _login;
     private int _commandId;
@@ -95,7 +98,7 @@ public sealed class MqttTransport : IBridgeTransport, IAsyncDisposable
         if (result.Name == BridgeCommands.SetGuardMode && !result.Success)
         {
             foreach (var state in _states.Values)
-                await PublishStationAsync(state, cancellationToken);
+                await PublishStationAsync(state, cancellationToken, force: true);
         }
     }
 
@@ -177,6 +180,7 @@ public sealed class MqttTransport : IBridgeTransport, IAsyncDisposable
         try
         {
             _discovered.Clear();
+            _publishedStates.Clear();
             await _client.ConnectAsync(builder.Build(), ct);
             await _client.SubscribeAsync(new MqttClientSubscribeOptionsBuilder()
                 .WithTopicFilter(_topics.Command, MqttQualityOfServiceLevel.AtLeastOnce)
@@ -227,11 +231,21 @@ public sealed class MqttTransport : IBridgeTransport, IAsyncDisposable
         return options;
     }
 
-    private async Task PublishStationAsync(StationState state, CancellationToken ct)
+    /// <param name="force">Also send states that did not change (to put the Home Assistant select back).</param>
+    private async Task PublishStationAsync(StationState state, CancellationToken ct, bool force = false)
     {
-        await PublishAsync(_topics.State(state.StationSn), MqttMessages.StationState(state, _labels), retain: true, ct);
+        await PublishStateAsync(_topics.State(state.StationSn), MqttMessages.StationState(state, _labels), force, ct);
         foreach (var camera in state.Cameras)
-            await PublishAsync(_topics.State(camera.DeviceSn), MqttMessages.CameraState(camera, state), retain: true, ct);
+            await PublishStateAsync(_topics.State(camera.DeviceSn), MqttMessages.CameraState(camera, state), force, ct);
+    }
+
+    private async Task PublishStateAsync(string topic, string payload, bool force, CancellationToken ct)
+    {
+        if (!force && _publishedStates.TryGetValue(topic, out var published) && published == payload)
+            return;
+        await PublishAsync(topic, payload, retain: true, ct);
+        if (_client.IsConnected)
+            _publishedStates[topic] = payload;
     }
 
     private Task PublishAsync(string topic, string payload, bool retain, CancellationToken ct) =>

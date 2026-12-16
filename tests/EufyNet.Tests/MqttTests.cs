@@ -234,6 +234,78 @@ public class MqttBrokerTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => reading);
     }
 
+    [Fact]
+    public async Task Each_driver_event_and_state_reaches_a_subscriber_once()
+    {
+        // Seen on 16 Dec in Node-RED: live messages twice, retained once. Driver → bridge → MQTT → broker → eufynet/#.
+        var port = FreePort();
+        using var server = new MQTTnet.Server.MqttServerFactory().CreateMqttServer(
+            new MQTTnet.Server.MqttServerOptionsBuilder().WithDefaultEndpoint().WithDefaultEndpointPort(port).Build());
+        await server.StartAsync();
+
+        var received = new System.Collections.Concurrent.ConcurrentQueue<(string Topic, string Payload, bool Retain)>();
+        using var observer = new MQTTnet.MqttClientFactory().CreateMqttClient();
+        observer.ApplicationMessageReceivedAsync += e =>
+        {
+            received.Enqueue((e.ApplicationMessage.Topic, Text(e.ApplicationMessage.Payload.ToArray()), e.ApplicationMessage.Retain));
+            return Task.CompletedTask;
+        };
+        await observer.ConnectAsync(new MQTTnet.MqttClientOptionsBuilder().WithTcpServer("127.0.0.1", port).WithClientId("node-red").Build());
+        await observer.SubscribeAsync("eufynet/#");
+
+        await using var transport = new MqttTransport(new MqttTransportOptions
+        {
+            Host = "127.0.0.1",
+            Port = port,
+            ReconnectDelay = TimeSpan.FromMilliseconds(100),
+            DiscoveryPrefix = "",
+        });
+        var driver = new FakeDriver();
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var bridging = new TransportBridge(driver, transport).RunAsync(stop.Token);
+        await WaitForAsync(() => received.Any(m => m.Topic == "eufynet/status"), stop.Token);
+
+        var now = DateTimeOffset.Now;
+        var state = new StationState(StationSn, "HomeBase", true, GuardMode.Schedule, GuardMode.Home, EncryptionLevel.Level1,
+            [new CameraState(FrontDoor, "Front Door", 0, now, now, 1, 1, 54)], TimeSpan.FromHours(8));
+        driver.RaiseState(state);
+        driver.RaiseEvent(new BridgeEvent(new AlarmModeChangedEvent(StationSn, now, GuardMode.Home), null, null));
+        driver.RaiseEvent(new BridgeEvent(new DetectionEvent(StationSn, now, FrontDoor, 0, DetectionKind.Motion, -1, null, "{}",
+            DetectionSource.LightSignal, now), FrontDoor, "Front Door"));
+        driver.RaiseEvent(new BridgeEvent(new RecordingSavedEvent(StationSn, now, FrontDoor, 0, 4060, now, "/media/x_c00.jpg"), FrontDoor, "Front Door"));
+        driver.RaiseState(state with { Cameras = [state.Cameras[0] with { Recordings = 2 }] });
+
+        await WaitForAsync(() => received.Count(m => m.Topic == $"eufynet/{FrontDoor}/state") == 2, stop.Token);
+        await Task.Delay(500, stop.Token); // a second copy would be here by now
+
+        // Station + camera state, alarm_mode, motion ON + motion event, recording, the camera state with the new count. The second
+        // snapshot's station state is the same as the first, so it is not sent again (it was, before: a pair in Node-RED).
+        var live = received.Where(m => m.Topic != "eufynet/status").ToList();
+        Assert.Equal(7, live.Count);
+        Assert.Equal(live.Count, live.Distinct().Count());
+        Assert.Single(live, m => m.Topic == $"eufynet/{StationSn}/state");
+        Assert.Single(live, m => m.Topic == $"eufynet/{StationSn}/event" && m.Payload.Contains("\"alarm_mode\""));
+        Assert.Single(live, m => m.Topic == $"eufynet/{FrontDoor}/motion");
+        Assert.Single(live, m => m.Topic == $"eufynet/{FrontDoor}/event" && m.Payload.Contains("\"motion\""));
+        Assert.Single(live, m => m.Topic == $"eufynet/{FrontDoor}/event" && m.Payload.Contains("\"recording\""));
+
+        await stop.CancelAsync();
+        await bridging;
+    }
+
+    private sealed class FakeDriver : IEufyDriver
+    {
+        public event Action<LoginState>? LoginChanged { add { } remove { } }
+        public event Action<StationState>? StateChanged;
+        public event Action<BridgeEvent>? EventRaised;
+
+        public void RaiseState(StationState s) => StateChanged?.Invoke(s);
+        public void RaiseEvent(BridgeEvent e) => EventRaised?.Invoke(e);
+
+        public Task<BridgeCommandResult> ExecuteAsync(BridgeCommand command, CancellationToken cancellationToken) =>
+            Task.FromResult(new BridgeCommandResult(command.Id, command.Name, true));
+    }
+
     private static string Text(byte[] payload) => System.Text.Encoding.UTF8.GetString(payload);
 
     private static async Task WaitForAsync(Func<bool> condition, CancellationToken ct)

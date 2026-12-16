@@ -110,6 +110,31 @@ public class HomeBaseClientTests
     }
 
     [Fact]
+    public async Task Repeated_alarm_mode_is_one_event()
+    {
+        // HB2 reports a mode change twice (seen: "alarm mode is now Home" at 13:53:47 and 13:53:51).
+        var station = new CommandStation();
+        await using var fake = new FakeStation(Did) { OnData = station.Handle };
+        await using var session = fake.CreateSession();
+        await session.ConnectAsync(Timeout());
+        using var client = new HomeBaseClient(session, Station, (_, _) => Task.FromResult<string?>(null));
+        var events = new System.Collections.Concurrent.ConcurrentQueue<StationEvent>();
+        client.Event += events.Enqueue;
+        var changes = 0;
+        client.AlarmModeChanged += _ => Interlocked.Increment(ref changes);
+
+        foreach (var mode in new byte[] { 1, 1, 0 }) // Home, Home again, Away
+            await fake.SendAsync(StationWire.Data(P2PDataType.Control, station.NextControlSeq(), StationWire.Message(CommandType.CmdGetAlarmMode, [mode], type: 0)));
+
+        var timeout = Timeout();
+        while (events.Count < 2)
+            await Task.Delay(20, timeout);
+        await Task.Delay(200);
+        Assert.Equal([GuardMode.Home, GuardMode.Away], events.Cast<AlarmModeChangedEvent>().Select(e => e.Mode));
+        Assert.Equal(2, changes);
+    }
+
+    [Fact]
     public async Task Command_is_resent_until_acked_and_failed_to_request_is_retried()
     {
         var station = new CommandStation { DropFirstPackets = 3 };

@@ -331,12 +331,15 @@ public sealed class HomeBaseClient : IDisposable
 
             case CommandType.CmdGetAlarmMode when message.Data.Length > 0:
                 var mode = (GuardMode)message.Data[0];
-                _logger.LogInformation("{Station} alarm mode is now {Mode}", _station.StationSn, mode);
-                if (AlarmMode != mode)
+                // The station often reports a mode change twice within seconds; only a change is an event.
+                if (AlarmMode == mode)
                 {
-                    AlarmMode = mode;
-                    AlarmModeChanged?.Invoke(mode);
+                    _logger.LogDebug("{Station} alarm mode is still {Mode}", _station.StationSn, mode);
+                    break;
                 }
+                _logger.LogInformation("{Station} alarm mode is now {Mode}", _station.StationSn, mode);
+                AlarmMode = mode;
+                AlarmModeChanged?.Invoke(mode);
                 RaiseEvent(message);
                 break;
 
